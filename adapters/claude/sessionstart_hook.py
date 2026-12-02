@@ -7,6 +7,7 @@ import sys, time; sys.dont_write_bytecode = True; _STARTED_AT = time.monotonic()
 """
 
 import json
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import re
@@ -363,7 +364,7 @@ def _handoff_line(event, governance):
         # Legacy narrative handoffs retain their existing stale-next-step dedupe.
         stale = delivered == info.st_mtime_ns and not (
             event.get("source") == "compact" and compact_map.handoff_resume(destination))
-        # 壓縮續場不能什麼都不給：2026-11-12 某專案22:06 交接檔沒改寫，這段就連路徑都沒有，
+        # 壓縮續場不能什麼都不給：2026-11-12 Vyou 22:06 交接檔沒改寫，這段就連路徑都沒有，
         # 接著被說「跟失憶一樣」。照舊帶回路徑，但標明可能過期。
         if stale and event.get("source") != "compact":
             return None
@@ -393,6 +394,9 @@ def _record_notices(notices):
         try:
             if kind == 'dream':
                 _dream_mark_notified(*args)
+            elif kind == 'compact-core':
+                from epitype import compact_cadence
+                compact_cadence.emitted(*args)
         except Exception:
             pass
 
@@ -468,7 +472,7 @@ def _startup_segments(pieces, vaults, config, started_at, *, event=None, trace=N
 
 
 @capture_route.observation_window()
-def _handle(event, started_at, deliveries=None, trace=None, notice_claims=None):
+def _handle(event, started_at, deliveries=None, trace=None, notice_claims=None, cadence_locks=None):
     """`trace` 是給追蹤的一個 dict：source、地圖在不在、交接有沒有、哪幾行進了輸出、提早結束的原因。"""
     trace = {} if trace is None else trace
     trace["source"] = event.get("source") if isinstance(event, dict) else None
@@ -523,6 +527,8 @@ def _handle(event, started_at, deliveries=None, trace=None, notice_claims=None):
     handoff_content = None
     resume = None
     map_line = None
+    core_notice = None
+    core_receipt = None
     dream = config.get(memspec.DREAM_CONFIG_FIELD) or {}
 
     # Effective working state comes before optional historical source pointers.
@@ -554,12 +560,21 @@ def _handle(event, started_at, deliveries=None, trace=None, notice_claims=None):
                         reason=memspec.COMPACT_RESUME_OVER_BUDGET.format(
                             size=len(resume.encode("utf-8")), budget=budget))
             else:
-                # 只帶回路徑時說出原因，模型才知道該去讀檔，下次也知道要改哪裡（2026-11-12 某專案）。
+                # 只帶回路徑時說出原因，模型才知道該去讀檔，下次也知道要改哪裡（2026-11-12 Vyou）。
                 handoff_content = handoff[0] + "\n" + memspec.COMPACT_RESUME_PATH_ONLY.format(
                     reason=_resume_failure(destination))
             if handoff_content != resume:
                 # Recovery must remain reachable when the complete state does not fit.
                 pieces.append(handoff_content)
+        if not child and cadence_locks is not None:
+            try:
+                from epitype import compact_cadence, compact_core_text
+                core_receipt = compact_cadence.due(governance, event, cadence_locks, trace)
+                if core_receipt:
+                    core_notice = compact_core_text.reminder_text(hook_context.event_host(event), governance)
+                    pieces.append(core_notice)
+            except (OSError, ValueError, KeyError):
+                trace["core_cadence"] = "reminder-unavailable"
         pieces.extend([map_line,
                        handoff[0] if handoff and handoff_content == resume else None])
     if not child and _soft_remaining(started_at) > 0:
@@ -634,10 +649,16 @@ def _handle(event, started_at, deliveries=None, trace=None, notice_claims=None):
     selected = []
     if source == 'compact':
         context = _compact_context(pieces, budget,
-            preserve=(resume, handoff_content), selected_out=selected, trace=trace)
+            preserve=(resume, handoff_content, core_notice), selected_out=selected, trace=trace)
     else:
         context = bounded_context("SessionStart", pieces, budget)
         selected = context.splitlines() if context else []
+    if core_receipt:
+        if core_notice and core_notice in selected and notice_claims is not None:
+            notice_claims.append(("compact-core", core_receipt))
+            trace["core_cadence"] = "selected"
+        else:
+            trace["core_cadence"] = "not-in-output"
     for notice, destination, state, completed in notice_deliveries:
         if notice in selected:
             if notice_claims is not None:
@@ -1782,14 +1803,15 @@ def main():
             action_receipts.initialize(event, action_receipts.database_path(config_path()))
         deliveries = []
         notices = []
-        value = _handle(event, _STARTED_AT, deliveries, trace, notices)
-        if value is not None and not expired(_STARTED_AT):
-            emit(value)
-            sys.stdout.flush()
-            _record_deliveries(deliveries)
-            _record_notices(notices)
-        elif value is not None:
-            trace["outcome"], trace["lines"] = "budget-expired-before-output", []
+        with ExitStack() as locks:
+            value = _handle(event, _STARTED_AT, deliveries, trace, notices, locks)
+            if value is not None and not expired(_STARTED_AT):
+                emit(value)
+                sys.stdout.flush()
+                _record_deliveries(deliveries)
+                _record_notices(notices)
+            elif value is not None:
+                trace["outcome"], trace["lines"] = "budget-expired-before-output", []
     except Exception as exc:
         trace["outcome"], trace["lines"] = failure_reason(exc), []
     source = trace.pop("source", None)

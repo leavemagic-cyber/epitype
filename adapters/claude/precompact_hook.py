@@ -81,7 +81,7 @@ def _other_context(event, config, transcript):
     """An auto compaction while the parent sits far below its threshold is a subagent's.
 
     Claude Code sends a subagent's PreCompact with the parent's transcript_path and no
-    agent_id (a project session, 2026-11-12): it cleared the parent's recall markers, rewrote its map
+    agent_id (Vyou 2026-11-12): it cleared the parent's recall markers, rewrote its map
     and taught the meter 122k and 211k thresholds. Unknown usage or limit -> not other."""
     trigger = event.get("trigger") or event.get("triggered_by")
     if trigger != "auto" or hook_context.event_host(event) != "claude":
@@ -147,6 +147,11 @@ def _handle(event, started_at, learn=True, trace=None):
     else:
         trace["cleared"] = False
     vault = governance_vault(config, for_write=True)
+    try:
+        from epitype import compact_cadence
+        compact_cadence.prepare(vault, event)
+    except (OSError, ValueError):
+        trace["core_cadence"] = "watermark-unavailable"
     # 只有 Claude 側要學門檻：Codex 的壓縮點從它自己的設定算（context_meter.codex_limit），
     # 學進來反而會把 Codex 的數字混進 Claude 的門檻。
     if learn:

@@ -10,7 +10,7 @@
 
 三天前才裁定過的事，今天它拿你已經換掉的那個版本回答你。compact 一次之後，寫在指令檔裡的規則就像沒看過。
 
-Epitype 就是為了這件事做的一層小東西。它接 Claude Code 和 Codex 原本就有的 hook，你原本的記憶檔放在哪裡就繼續放在哪裡，它補上那些檔案自己做不到的部分：該用到的那張紙，在該用到的那一刻送到它面前；不該用的那張，擋在外面。
+Epitype 就是為了這件事做的一層小東西。Claude Code 和 Codex 透過原有的 hook，在用得上時帶回規則。[Antigravity](#antigravity) 則透過原生規則與按需查詢使用同一批卡片。你原本的記憶檔繼續留在原處。
 
 整個 Epitype 以做對、記對為目標：正確時機取得正確有效的記憶，壓縮後能接續，減少重犯與浪費。原話只作必要備查，不是新增、修改或日常載入的門檻。詳見[現行內容檢查](docs/RULE_PROVENANCE.md)。
 
@@ -42,7 +42,7 @@ epitype starter
 
 ## 安裝
 
-需求：Python 3.11 以上，以及支援 hook 的 Claude Code 或 Codex。
+需要 Python 3.11 以上。Claude Code 和 Codex 使用下方的 hook 安裝流程；Antigravity 有自己的安裝指令。
 
 安裝：`pip install epitype`。`epitype` 統一提供安裝、搜尋、lint、筆試與診斷工具；`epitype-graft` 保留為安裝器的相容別名。
 
@@ -62,6 +62,16 @@ epitype doctor
 ```
 
 安裝器會偵測既有原生 vault；找不到時才建立空的 fallback vault。重新安裝會保留已策展的 vault 清單。若確定要改採最新偵測結果，先執行 `epitype vaults --resync --dry-run`，確認後再拿掉 `--dry-run`。
+
+### Antigravity
+
+```shell
+python -m pip install epitype==2.0.0
+epitype antigravity install
+epitype antigravity status
+```
+
+Antigravity 從外掛的原生 `rules/AGENTS.md` 載入已核准的共用規則。每次 `SessionStart`，Epitype 會核對這份檔案，並提供目前專案的短索引。要查先前決定時，用 `epitype-memory` skill 找到並開啟來源卡。若只使用 Antigravity，更新已核准的卡後可執行 `epitype antigravity refresh`。要移除這項整合，執行 `epitype antigravity uninstall`。
 
 
 ## 這是給誰的
@@ -289,7 +299,7 @@ HTTP 客戶端，也沒有任何回傳、帳號或金鑰。卡片是你自己目
 - hook 只能治理 host 有提供的事件與工具；直接讀檔不會經過 Epitype 的現行決定過濾。
 - 執行時間與輸出上限要求 Epitype 選擇內容，不會在每個 prompt 塞入整座 vault。
 - 一般流程查核只提供提醒；明確的動作守衛與保留的安全檢查可以拒絕工具呼叫。回合結束檢查只記錄並在後續提問提醒，不撤回回覆。等價改寫可能避開字面比對；不可逆動作由宿主原生規則負責。卡片格式有誤時會 fail open，不接管 host。
-- 目前測過的 host 邊界是 Claude Code 與 Codex；host 升級後仍需重新做整合驗證。
+- Claude Code 和 Codex 依原生完成事件，在每兩次壓縮後提醒。Antigravity 支援原生規則、開場專案索引與按需查卡。各宿主適用的事件見 [2.0 功能對照](docs/releases/v2.0.0.md#event-triggered-reminders)。
 - 隨箱測試使用合成資料，驗的是行為與失敗處理，不是長期實地成效。
 
 ## 文件

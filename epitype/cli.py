@@ -7,6 +7,7 @@ from . import __version__
 
 
 _COMMANDS = {
+    "antigravity": ("epitype.antigravity", "main", ()),
     "roots": ("epitype.session_scope", "main", ("roots",)),
     "scope": ("epitype.session_scope", "main", ("scope",)),
     "core-baseline": ("epitype.core_baseline", "main", ()),

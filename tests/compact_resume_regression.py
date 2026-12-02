@@ -49,7 +49,7 @@ class CompactResumeTests(unittest.TestCase):
                                if host == 'claude' else self.root / '.codex' / 'synthetic' / 'rollout-synthetic.jsonl')
             self.transcript.parent.mkdir(parents=True, exist_ok=True)
             # Real Claude SessionStart(compact) runs before the summary row reaches disk
-            # (a project lead and the Epitype lead, 2026-11-13): recovery must not need that row.
+            # (Vyou and the Epitype lead, 2026-11-13): recovery must not need that row.
             self.transcript.write_text('{}\n', encoding='utf-8')
             self.event = dict(self.event, session_id=host + '-synthetic',
                               transcript_path=str(self.transcript), host=host)
@@ -70,12 +70,12 @@ class CompactResumeTests(unittest.TestCase):
                 self.assertNotIn('x' * 50, text)
                 self.assertIn(str(self.path), text)
                 # The path-only line says why, so the model reads the file and the
-                # writer knows what to fix (2026-11-12, a project session: it came back silently).
+                # writer knows what to fix (2026-11-12 Vyou: it came back silently).
                 self.assertIn(memspec.COMPACT_RESUME_PATH_ONLY.split('{', 1)[0], text)
                 self.assertIn(compact_map.resume_problem(content), text)
 
     def test_unchanged_handoff_without_block_still_returns_its_path_after_compaction(self):
-        # 2026-11-12, a project session: an unchanged handoff with no usable block came back as nothing.
+        # 2026-11-12 Vyou 22:06: an unchanged handoff with no usable block came back as nothing.
         self.path.write_text('narrative handoff, no markers', encoding='utf-8')
         record = compact_map.handoff_delivered_path(self.path)
         record.write_text(str(self.path.stat().st_mtime_ns), encoding='ascii')
@@ -135,7 +135,7 @@ class CompactResumeTests(unittest.TestCase):
         claim = sessionstart_hook._handoff_line(self.event, self.root)
         sessionstart_hook._record_deliveries([claim[1:]])
         # After compaction an unchanged legacy handoff now returns its path marked as
-        # possibly stale instead of nothing (2026-11-12, a project session); other starts still dedupe.
+        # possibly stale instead of nothing (2026-11-12 Vyou); other starts still dedupe.
         self.assertIn(memspec.COMPACT_HANDOFF_STALE, sessionstart_hook._handoff_line(self.event, self.root)[0])
         self.assertIsNone(sessionstart_hook._handoff_line(dict(self.event, source='resume'), self.root))
         other = dict(self.event, session_id='other-task')
@@ -161,6 +161,41 @@ class CompactResumeTests(unittest.TestCase):
             value = sessionstart_hook._handle(self.event, time.monotonic(), deliveries, trace)
         text = (value or {}).get('hookSpecificOutput', {}).get('additionalContext', '')
         return text, trace, deliveries
+
+    def test_compact_sessionstart_acknowledges_selected_or_native_rules(self):
+        from epitype import compact_cadence as cadence, compact_core_text, host_sync
+        session = 'own-task'
+        transcript = self.root / '.claude' / 'projects' / 'example' / 'session.jsonl'
+        transcript.parent.mkdir(parents=True)
+        transcript.touch()
+        event = dict(self.event, host='claude', session_id=session, transcript_path=str(transcript))
+        with self.isolated_start(), patch.object(compact_core_text, 'reminder_text', return_value='Cadence notice'):
+            contract = host_sync.host_path('claude')
+            begin, end = memspec.HOST_SYNC_MARKERS[memspec.HOST_SYNC_RULES_REGION]
+            plain = '## B. resident\n- CORE-01. Current rule.'
+            contract.write_text(f'{begin}\n{plain}\n{end}\n', encoding='utf-8')
+            for count in range(1, 5):
+                cadence.prepare(self.root, event)
+                with transcript.open('a', encoding='utf-8') as stream:
+                    boundary = {'type': 'system', 'subtype': 'compact_boundary', 'uuid': str(count),
+                                'isSidechain': False, 'sessionId': session}
+                    stream.write(json.dumps(boundary) + '\n')
+                    if count == 4:
+                        file = {'type': 'User', 'path': str(contract), 'content': plain}
+                        row = {'type': 'attachment', 'parentUuid': str(count), 'uuid': 'native-four',
+                               'isSidechain': False, 'sessionId': session,
+                               'attachment': {'type': 'instructions', 'files': [file]}}
+                        stream.write(json.dumps(row) + '\n')
+                claims, trace = [], {}
+                with contextlib.ExitStack() as locks:
+                    output = sessionstart_hook._handle(event, time.monotonic(), [], trace, claims, locks)
+                    content = (output or {}).get('hookSpecificOutput', {}).get('additionalContext', '')
+                    self.assertEqual('Cadence notice' in content, count == 2)
+                    self.assertEqual(any(kind == 'compact-core' for kind, _ in claims), count == 2)
+                    sessionstart_hook._record_notices(claims)
+            state = cadence._read(cadence._state(event))
+            self.assertEqual((state['emitted_count'], state['native_count']), (2, 4))
+            self.assertEqual(state['native_attachment'], 'native-four')
 
     def test_complete_state_has_priority_over_history_and_diagnostics(self):
         self.write_state('進度與授權\n'+'x'*900+'\n關鍵例外必須保留。')

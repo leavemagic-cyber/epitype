@@ -8,6 +8,13 @@ import tempfile
 
 
 SELFTESTS = (
+    Path("tests") / "antigravity_install_regression.py",
+    Path("tests") / "antigravity_context_regression.py",
+    Path("tests") / "antigravity_compaction_regression.py",
+    Path("tests") / "compact_boundary_regression.py",
+    Path("tests") / "compact_cadence_regression.py",
+    Path("tests") / "compact_core_text_regression.py",
+    Path("tests") / "compact_late_adapters_regression.py",
     Path("tests") / "session_scope_regression.py",
     Path("tests") / "action_advice_precision_regression.py",
     Path("tests") / "capture_events_regression.py",

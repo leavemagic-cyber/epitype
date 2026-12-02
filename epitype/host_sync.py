@@ -1136,6 +1136,7 @@ def apply(vaults, hosts=None, home=None, output=sys.stdout, actor=memspec.HOST_S
     plans, skipped = _plans(vaults, hosts, home)
     _report_skipped(skipped, output)
     refused = written = 0
+    global_rules_written = False
     for item in plans:
         for notice in item.notices:
             print(f"NOTE   {item.host}: {notice}", file=output)
@@ -1208,6 +1209,8 @@ def apply(vaults, hosts=None, home=None, output=sys.stdout, actor=memspec.HOST_S
                       region=region.name, lines=region.unrecognised, actor=actor, saved=saved),
                   file=output)
         written += 1
+        if not item.key and memspec.HOST_SYNC_RULES_REGION in changed:
+            global_rules_written = True
         print(f"WROTE  {item.host}: {'、'.join(changed) or '標記整理'} → {item.path}", file=output)
     try:
         _native_written, native_refused = host_native.apply(vaults, hosts, home, output)
@@ -1215,7 +1218,28 @@ def apply(vaults, hosts=None, home=None, output=sys.stdout, actor=memspec.HOST_S
         print(f"REFUSE native: 寫入失敗 {type(exc).__name__}: {exc}", file=output)
         native_refused = 1
     refused += native_refused
-    if not plans:
+    antigravity_detected = False
+    if not refused and not hosts and (home is None or Path(home).resolve() == Path.home().resolve()):
+        global_plans = [item for item in plans if not item.key]
+        rules_current = global_rules_written and all(
+            not item.damaged and not _failed_cards(item.notices)
+            and any(region.name == memspec.HOST_SYNC_RULES_REGION for region in item.regions)
+            for item in global_plans
+        )
+        antigravity_only = (not global_plans and actor == memspec.HOST_SYNC_ACTOR_MANUAL
+                            and not installed_hosts(home) and contract_vaults(vaults, home))
+        if rules_current or antigravity_only:
+            from epitype.antigravity import refresh_if_installed
+            try:
+                antigravity_detected = refresh_if_installed()
+            except (OSError, ValueError) as exc:
+                antigravity_detected = True
+                refused += 1
+                print(f"REFUSE Antigravity: native rules not synchronized ({exc})", file=output)
+            else:
+                if antigravity_detected:
+                    print("OK     Antigravity: native rules synchronized", file=output)
+    if not plans and not antigravity_detected:
         print("沒有偵測到任何宿主（家目錄底下沒有 .claude／.codex）", file=output)
     return EXIT_REFUSED if refused else EXIT_OK
 

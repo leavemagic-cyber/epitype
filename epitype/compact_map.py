@@ -99,6 +99,32 @@ def map_destination(vault, session_id, transcript_path):
     return (Path(vault) / COMPACT_MAP_DIRECTORY / f'{stem}.md').resolve()
 
 
+def previous_claude_transcripts(vault, session, transcript, first_check):
+    """Read only sibling map headers for this native main transcript."""
+    current = Path(_transcript_identity(transcript))
+    if current.name != f'{session}.jsonl':
+        return
+    own = map_destination(vault, session, current)
+    prefix = session_component(session, limit=80)
+    threshold = 0 if first_check or not own.is_file() else own.stat().st_mtime_ns
+    for candidate in own.parent.glob(f'{prefix}-????????????.md'):
+        try:
+            if candidate == own or candidate.stat().st_mtime_ns < threshold:
+                continue
+            with candidate.open('rb') as stream:
+                line = stream.readline(4096).decode('utf-8')
+            field, sep, _ = line.partition('｜產生時間=')
+            if not sep or not field.startswith('來源檔='):
+                continue
+            old = Path(field.removeprefix('來源檔='))
+            if (old.name != current.name or old.parent.parent != current.parent.parent
+                    or old == current or map_destination(vault, session, old) != candidate):
+                continue
+            yield old
+        except (FileNotFoundError, ValueError):
+            continue
+
+
 def handoff_destination(vault, session_id, transcript_path):
     """Where the model writes its pre-compaction handoff for this session.
 
@@ -179,7 +205,7 @@ def resume_problem(text, budget_bytes=None):
     """Why this handoff text would come back after compaction as a path only, or None.
 
     Same rules as handoff_resume, applied to text about to be written, so the writer
-    hears it while it can still fix it (2026-11-12: a project handoff over the cap came
+    hears it while it can still fix it (2026-11-12: a Vyou handoff over the cap came
     back as a bare path, and nothing had said there was a cap).
     """
     budget_bytes = _memspec.COMPACT_RESUME_MAX_BYTES if budget_bytes is None else budget_bytes

@@ -106,7 +106,8 @@ class CoreOnlyBinding(unittest.TestCase):
                 os_env[memspec.EPITYPE_CONFIG_ENV] = old
 
     # Strict matching above stays strict; a wrong entry must not stay quiet (findings
-    # 2026-11-25): the session start names it and says what to write instead.
+    # 2026-11-25). A miss is scoped to the vaults this start actually loaded: an exact
+    # stem may still live in an unregistered or other-project vault.
     def notices(self, vaults=None):
         from epitype import bind_also
         return bind_also.startup_notices(vaults or [self.vault])
@@ -128,8 +129,47 @@ class CoreOnlyBinding(unittest.TestCase):
             with self.subTest(value=value):
                 self.set_extra(value)
                 self.assertEqual(self.notices(), expected)
+        self.assertIn("本次載入的記憶庫", cases[4][1][0])
+        self.assertIn("是否已註冊並在本場載入", cases[4][1][0])
+        self.assertNotIn("對不到任何卡", cases[4][1][0])
         # The good entry next to a bad one still binds.
         self.assertEqual(self.guard_cards(), ["rule-core-99", "scar-old"])
+
+    def test_exact_stem_in_an_unloaded_vault_is_a_scoped_miss(self):
+        self.cards()
+        self.set_flag(True)
+        self.set_extra(["only-elsewhere"])
+        other = self.root / "other-vault"
+        other.mkdir()
+        (other / "only-elsewhere.md").write_text(fixtures.card(
+            name="only-elsewhere", description="card outside this start's vaults"), encoding="utf-8")
+
+        scoped = self.notices([self.vault])
+        self.assertEqual(scoped, [memspec.BIND_ALSO_NO_MATCH_NOTICE.format(name="only-elsewhere")])
+        self.assertIn("本次載入的記憶庫", scoped[0])
+        self.assertEqual(self.notices([self.vault, other]), [])
+
+    def test_project_specific_missing_card_notice(self):
+        self.set_flag(True)
+        self.set_extra(["project-card", "global-card"])
+        project = self.root / "special-project" / "memory"
+        project.mkdir(parents=True)
+        config = json.loads(self.config.read_text(encoding="utf-8"))
+        config[memspec.CONFIG_BIND_ALSO_NOTICE_VAULTS_FIELD] = {"project-card": str(project)}
+        self.config.write_text(json.dumps(config), encoding="utf-8")
+        missing = memspec.BIND_ALSO_NO_MATCH_NOTICE.format
+        self.assertEqual(self.notices([self.vault]), [missing(name="global-card")])
+        self.assertEqual(self.notices([self.vault, project]),
+                         [missing(name="global-card"), missing(name="project-card")])
+        self.write("project-card.md", name="project-card", description="a namesake")
+        misplaced = memspec.BIND_ALSO_WRONG_VAULT_NOTICE.format(name="project-card", vault=project)
+        self.assertEqual(self.notices([self.vault, project]), [missing(name="global-card"), misplaced])
+        project_card = project / "project-card.md"
+        (self.vault / "project-card.md").rename(project_card)
+        self.assertEqual(self.notices([self.vault, project]), [missing(name="global-card")])
+        # A moved or mistyped directory restores the visible missing-card warning.
+        project.rename(project.with_name("moved"))
+        self.assertEqual(self.notices([self.vault]), [missing(name="global-card"), missing(name="project-card")])
 
     def test_notice_lines_are_capped(self):
         self.cards()

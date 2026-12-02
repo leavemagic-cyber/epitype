@@ -20,8 +20,9 @@ def _git_location(directory):
         return None
     # 平常最多 0.3 秒（掛鉤的時限）；明確的不限時稽核（unbounded_verification）才不設上限——
     # 以前寫成 min(0.3, …)，連不限時也被截在 0.3 秒，滿載時 git 一慢就退成 ADVISORY。
-    deadline = rule_provenance.verification_deadline(0.3)
-    remaining = None if deadline == float('inf') else deadline - time.monotonic()
+    timeout = 0.3
+    deadline = rule_provenance.verification_deadline(timeout)
+    remaining = None if deadline == float('inf') else min(timeout, deadline - time.monotonic())
     if remaining is not None and remaining <= 0:
         raise _GitLookupBudgetExpired
     try:

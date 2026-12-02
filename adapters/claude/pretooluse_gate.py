@@ -8,6 +8,7 @@ those checks; known other actors' tabs and retained VM tabs are preserved.
 
 from collections import namedtuple
 from copy import deepcopy
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -1370,6 +1371,29 @@ def _action_text(tool_input):
 
 def _guard_condition(name, fields, tool_name, defects):
     """Computed conditions are opt-in card fields, never guesses from reminder wording."""
+    if name == "shell_npm_publish":
+        command = fields.get("command") or fields.get("cmd")
+        # Recognize literal calls and the card's documented "cd ... && npm.cmd publish"
+        # sequence. Leave scripts, quoted source text and dynamic arguments alone.
+        if (not isinstance(command, str) or len(command) > memspec.WRITE_GATE_MAX_CONTENT_BYTES
+                or not re.fullmatch(r"[\w .:/\\@=+&\t-]+", command)):
+            return "false"
+        try:
+            commands = shell_text_exec.simple_commands(command)
+        except shell_text_exec.ScanLimitExceeded:
+            return "false"
+        inspection = {"--dry-run", "--help", "-h", "--version", "-v", "--usage"}
+        for words in commands:
+            if words and words[0].casefold() in ("cmd", "cmd.exe"):
+                words = words[1:]
+                if words and words[0].casefold() == "/d":
+                    words = words[1:]
+                words = words[1:] if words and words[0].casefold() == "/c" else []
+            if (len(words) >= 2 and words[0].casefold() in ("npm", "npm.cmd")
+                    and words[1] == "publish" and not any(
+                        word.partition("=")[0] in inspection for word in words[2:])):
+                return "true"
+        return "false"
     if name == "dispatch_model_unresolved":
         if not memspec.action_guard_tool_matches("Task", tool_name):
             return "false"
@@ -1632,39 +1656,46 @@ def _guard_review(event, tool_name, tool_input, config, started_at, defects, adv
     return None
 
 
-def _midturn_line(event, guard, defects, advisories, answered_by_text=True):
-    """(key, rendered line) for the owner's unanswered mid-turn message, or None.
+def _midturn_line(event, guard, defects, advisories):
+    """(key, rendered line, has_reply_text) for the latest mid-turn message, or None.
 
     An unreadable transcript gives None: this reminder or deny is never worth the call."""
     try:
-        pending = _midturn_pending(event, answered_by_text)
+        pending = _midturn_pending(event)
     except (OSError, ValueError, UnicodeError):
         return None
     if pending is None or _guard_matched(guard, defects, advisories):
         return None
-    key, message = pending
+    key, message, has_reply_text = pending
     message = " ".join(message.split())
     if len(message) > memspec.MIDTURN_MESSAGE_MAX_CHARS:
         message = message[: memspec.MIDTURN_MESSAGE_MAX_CHARS] + "…"
-    return key, guard.midturn_text.replace(memspec.MIDTURN_MESSAGE_PLACEHOLDER, message)
+    return key, guard.midturn_text.replace(memspec.MIDTURN_MESSAGE_PLACEHOLDER, message), has_reply_text
 
 
 def _midturn_block(event, guard, defects, advisories):
-    """Deny the first call after the owner's unanswered mid-turn message, once per message.
+    """Deny once when no reply text follows the owner's mid-turn message.
 
     The claim is a per-session marker keyed by the message alone, made before the deny is
     returned: parallel calls of one response race for it and only the winner is denied;
     every later call, answered or not, passes with nothing. No session or an unwritable
     marker means no durable claim, so nothing is denied (a deny that could repeat is a loop).
 
-    AI text after the message does not release it: whether text answers the owner cannot
-    be judged (an unrelated "Re-issuing…" line would pass), and one resend per owner
-    message is cheap. The reason says so, so an AI that did answer just resends."""
-    found = _midturn_line(event, guard, defects, advisories, answered_by_text=False)
+    Visible text could be an answer or unrelated progress. In that case allow the call
+    and offer a conditional reminder, sharing the same one-per-message claim."""
+    found = _midturn_line(event, guard, defects, advisories)
     if found is None:
         return None
-    key, line = found
-    if not _notice_marker(event.get("session_id"), "tool-block-midturn:" + key, unwritable=False):
+    key, line, has_reply_text = found
+    session_id = event.get("session_id")
+    marker = "tool-block-midturn:" + key
+    if has_reply_text:
+        if not any(len(item) > 3 for item in advisories):
+            line = f"{memspec.MIDTURN_REPLY_UNCONFIRMED} {line}"
+            marker_session = session_id or hook_context.identity(event)
+            advisories.insert(0, (guard.path, guard.card, line, (marker_session, marker)))
+        return None
+    if not _notice_marker(session_id, marker, unwritable=False):
         return None
     return _deny_value(memspec.ACTION_GUARD_ADVISORY_LINE.format(card=guard.card, excerpt=line)
                        + " " + memspec.MIDTURN_BLOCK_RETRY)
@@ -1678,16 +1709,16 @@ def _midturn_advice(event, guard, advisories, defects):
     if any(len(item) > 3 for item in advisories):
         return
     found = _midturn_line(event, guard, defects, advisories)
-    if found is not None:
-        advisories.insert(0, (guard.path, guard.card, found[1], found[0]))
+    if found is None:
+        return
+    key, line, has_reply_text = found
+    if not has_reply_text:
+        marker = "tool-advice-midturn:" + str(guard.path.resolve()) + "\0" + key
+        advisories.insert(0, (guard.path, guard.card, line, (hook_context.identity(event), marker)))
 
 
-def _midturn_pending(event, answered_by_text=True):
-    """(dedupe key, text) of the owner's latest mid-turn message with no assistant text after
-    it in the tail of this call's transcript; None when there is none.
-
-    With `answered_by_text` false, assistant text does not count; only a new task or a new
-    prompt ends the message's turn, so a stale message never reaches a later turn.
+def _midturn_pending(event):
+    """(dedupe key, owner text, has_reply_text) in the latest active turn, or None.
 
     Claude records it as a human `queued_command` attachment; Codex as a user message whose
     provenance is the user, arriving after a tool output inside a running task. Only the
@@ -1712,19 +1743,28 @@ def _midturn_pending(event, answered_by_text=True):
         raw = lines[index]
         if not any(marker in raw for marker in memspec.MIDTURN_TAIL_MARKERS):
             continue
-        found = _midturn_message(_json_row(raw), lines, index)
+        owner_row = _json_row(raw)
+        found = _midturn_message(owner_row, lines, index)
         if found is None:
             continue
-        # The latest owner message decides: any assistant text or new task after it answers it.
+        owner_metadata = owner_row.get("metadata")
+        owner_sequence = owner_metadata.get("history_sequence") if isinstance(owner_metadata, dict) else None
+        has_reply_text = False
         for later in lines[index + 1:]:
             if b'"task_started"' in later and _payload_type(_json_row(later)) == "task_started":
                 return None
-            if answered_by_text:
-                if b'"assistant"' in later and _assistant_text(_json_row(later)):
-                    return None
-            elif b'"user"' in later and _new_prompt(_json_row(later)):
+            if b'"user"' in later and _new_prompt(_json_row(later)):
                 return None
-        return found
+            if not has_reply_text and b'"assistant"' in later:
+                reply = _json_row(later)
+                if _assistant_text(reply):
+                    reply_metadata = reply.get("metadata")
+                    sampled = (reply_metadata.get("sampled_through_sequence")
+                               if isinstance(reply_metadata, dict) else None)
+                    # A Codex response already in flight may be recorded after the owner wrote.
+                    has_reply_text = not (isinstance(owner_sequence, int) and isinstance(sampled, int)
+                                          and sampled < owner_sequence)
+        return (*found, has_reply_text)
     return None
 
 
@@ -2310,7 +2350,7 @@ for exact source validation; writing a draft is not publishing verified authorit
     card = _vault_card_path(target, resolve_vaults(config, event))
     if card is None:
         return None, notices
-    # 同一個教訓另開新卡，舊卡就沒人更新（2026-11-12 某專案：C 槽測試包另寫一張，
+    # 同一個教訓另開新卡，舊卡就沒人更新（2026-11-12 Vyou：C 槽測試包另寫一張，
     # 09-25 的 C 槽卡沒動）。只在新建卡片時提醒，不擋；自己壞掉也不影響後面兩條。
     try:
         same_class = _same_class_review(card, target, prospective, started_at)
@@ -2817,19 +2857,21 @@ def _allow_context(event, notices=(), config=None, started_at=None, meter_claims
         if shown == 2:
             break
         line = memspec.ACTION_GUARD_ADVISORY_LINE.format(card=card, excerpt=excerpt)
-        # A mid-turn reminder is said once per owner message, whatever the call targets.
-        marker = ("tool-advice-midturn:" + str(path.resolve()) + "\0" + item[3] if len(item) > 3
-                  else "tool-advice:" + str(path.resolve()) + "\0" + target + "\0" + line)
+        # Mid-turn reminders carry the claim for the message, independent of call target.
+        marker_session, marker = (
+            item[3] if len(item) > 3 else
+            (session_id, "tool-advice:" + str(path.resolve()) + "\0" + target + "\0" + line)
+        )
         if (payload_fits("PreToolUse", "\n".join([*lines, line]),
                          config[memspec.CONFIG_BUDGET_BYTES_FIELD])
-                and _notice_marker(session_id, marker)):
+                and _notice_marker(marker_session, marker)):
             lines.append(line)
             shown += 1
             try:
                 for vault in resolve_vaults(config, event):
                     if path.resolve().is_relative_to(vault.resolve()):
                         if advice_claims is not None:
-                            advice_claims.append((session_id, marker, path, vault))
+                            advice_claims.append((marker_session, marker, path, vault))
                         break
             except (OSError, ValueError):
                 pass
@@ -3211,7 +3253,8 @@ def _shell_text_review(event, tool_name, started_at, defects):
     return _deny_value(reason)
 
 
-def _handle_review(event, started_at, defects=None, meter_claims=None, advice_claims=None):
+def _handle_review(event, started_at, defects=None, meter_claims=None, advice_claims=None,
+                   *, cadence_configs=None):
     """Review source-bound dispatches, writes, then existing action guards."""
     defects = [] if defects is None else defects
     # Dispatch prose is another authority-writing surface. Do not inspect read
@@ -3269,6 +3312,8 @@ def _handle_review(event, started_at, defects=None, meter_claims=None, advice_cl
             defects.append(f"write admission UNVERIFIED: expired review failed ({type(exc).__name__}); "
                            "next check: inspect this exact tool call")
             return None
+    if cadence_configs is not None:
+        cadence_configs.append(config)
     from _hook_common import capture_transcript_events
     capture_transcript_events(config, event, started_at)
     advisories = []
@@ -3421,7 +3466,8 @@ def _verify_ps_syntax(text, started_at, notices):
 
 
 @capture_route.observation_window()
-def _handle(event, started_at, defects=None, meter_claims=None, advice_claims=None):
+def _handle(event, started_at, defects=None, meter_claims=None, advice_claims=None,
+            *, cadence_configs=None):
     notices = [] if defects is None else defects
     prepared = deepcopy(event)
     repairs = []
@@ -3429,7 +3475,8 @@ def _handle(event, started_at, defects=None, meter_claims=None, advice_claims=No
     if denied is not None:
         return denied
     changed = prepared.get("tool_input") != event.get("tool_input")
-    value = _handle_review(prepared, started_at, notices, meter_claims, advice_claims)
+    value = _handle_review(prepared, started_at, notices, meter_claims, advice_claims,
+                           cadence_configs=cadence_configs)
     if changed and (value or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
         if value is None:
             value = {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
@@ -4806,6 +4853,7 @@ def main():
     defects = []
     meter_claims = []
     advice_claims = []
+    cadence_configs = []
     won = []
     event = None
     try:
@@ -4844,7 +4892,8 @@ def main():
         from epitype import action_receipts
         if config_path().exists():
             event=action_receipts.refresh(event,action_receipts.database_path(config_path()))
-        value = _handle(event, _STARTED_AT, defects, meter_claims, advice_claims)
+        value = _handle(event, _STARTED_AT, defects, meter_claims, advice_claims,
+                        cadence_configs=cadence_configs)
         updated = (value or {}).get("hookSpecificOutput", {}).get("updatedInput")
         if isinstance(updated, dict):
             event = {**event, "tool_input": updated}
@@ -4860,7 +4909,7 @@ def main():
         # about, so it is named on stderr rather than swallowed.
         for line in defects[: memspec.GATE_DEFECT_MAX_LINES]:
             print(line, file=sys.stderr)
-        if value is not None or meter_claims:
+        if value is not None or meter_claims or cadence_configs:
             output = (value or {}).get("hookSpecificOutput", {})
             is_deny = output.get("permissionDecision") == "deny"
             if is_deny or isinstance(updated, dict) or not expired(_STARTED_AT):
@@ -4868,9 +4917,26 @@ def main():
                 if meter_claims and not is_deny:
                     # 先搶、搶到才附：並行的 hook 行程只有一個說。搶到卻沒印出去的在下面放掉。
                     value, won, lost = claim_meter(value, "PreToolUse", meter_claims)
+                with ExitStack() as locks:
+                    receipt = None
+                    if cadence_configs and not is_deny and not expired(_STARTED_AT):
+                        try:
+                            from epitype import compact_cadence
+                            candidate, claim = compact_cadence.late_output(
+                                event, "PreToolUse", value, cadence_configs[0], locks)
+                            if not expired(_STARTED_AT):
+                                value, receipt = candidate, claim
+                        except Exception:
+                            pass  # A supplemental notice must not suppress the action output.
+                    if value is not None:
+                        emit(value)
+                        sys.stdout.flush()
+                        if receipt is not None:
+                            try:
+                                compact_cadence.emitted(*receipt)
+                            except Exception:
+                                pass  # Retry the cadence notice if its acknowledgement failed.
                 if value is not None:
-                    emit(value)
-                    sys.stdout.flush()
                     _finish_advice(advice_claims, True)
                 emitted, won = won, []
                 _trace_meter(event, emitted, lost)
