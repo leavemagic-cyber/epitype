@@ -88,7 +88,7 @@ class SlimTests(unittest.TestCase):
         self.assertEqual(sum((_nonblank(self.raw) - kept).values()), moved["moved_lines"])
         # 這一次的備份在 <庫>/.epitype/memory_index_backups/<時間>/。
         [backup] = self._backups()
-        self.assertEqual(Path(moved["backup"]), backup)
+        self.assertTrue(backup.samefile(moved["backup"]))
         self.assertEqual((backup / self.index.name).read_bytes(), self.raw)
         # 第 11 節報出搬了什麼，且不再列給人。
         self.assertIn(f"{len(self.raw)} → {len(short)}", _rendered(section))

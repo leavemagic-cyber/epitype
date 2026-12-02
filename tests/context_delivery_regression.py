@@ -325,7 +325,7 @@ class ContextDeliveryRegression(unittest.TestCase):
             def flush(self):
                 raise OSError('synthetic output failure')
 
-        def handle(event, started, defects, meters, claims):
+        def handle(event, started, defects, meters, claims, *, cadence_configs):
             return pretool._allow_context(event, config=config,
                 advisories=[(path, 'advised', 'context-specific advice')], advice_claims=claims)
 
@@ -339,13 +339,14 @@ class ContextDeliveryRegression(unittest.TestCase):
                 self.assertEqual(pretool.main(), 0)
             return stream.getvalue()
 
-        invoke(main, FailedFlush())
+        self.assertIn('context-specific advice', invoke(main, FailedFlush()))
         self.assertFalse(rule_context.state_path(vault, hook_context.identity(main)).exists())
         self.assertIn('context-specific advice', invoke(main, io.StringIO()))
         self.assertFalse(rule_context.state_path(vault, hook_context.identity(main)).exists())
         self.assertEqual(invoke(main, io.StringIO()), '')
         self.assertIn('context-specific advice', invoke(child, io.StringIO()))
         self.assertFalse(rule_context.state_path(vault, hook_context.identity(child)).exists())
+        self.assertEqual(invoke(child, io.StringIO()), '')
 
     def test_read_counts_are_not_shared_with_another_agent(self):
         target = self.root/'read.md'

@@ -255,7 +255,8 @@ class ScopeApplicabilityRegression(unittest.TestCase):
         scope = {'project': str(source), 'actions': ['*']}
         event = {'cwd': str(current)}
         rule_context._git_location.cache_clear()
-        with patch.object(rule_context.subprocess, 'run',
+        with patch.object(rule_context.time, 'monotonic', return_value=256.0), \
+             patch.object(rule_context.subprocess, 'run',
                           side_effect=subprocess.TimeoutExpired('git', 1)) as run:
             self.assertEqual(rule_context.applicability(scope, event)[0], 'ADVISORY')
             self.assertTrue(run.called)
