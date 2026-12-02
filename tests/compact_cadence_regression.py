@@ -138,6 +138,78 @@ class CadenceTests(unittest.TestCase):
         self.assertEqual((data["count"], data["continued_from"], data["emitted_boundary"]),
                          (2, "one", "two"))
 
+    @unittest.skipUnless(os.name == "nt", "Windows 8.3 path aliases")
+    def test_relocation_matches_short_path_state_to_resolved_map(self):
+        import ctypes
+
+        old_project = self.trace.parent
+        renamed = old_project.with_name("long-project-directory")
+        old_project.rename(renamed)
+        self.trace = renamed / self.trace.name
+        short = ctypes.create_unicode_buffer(32768)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(renamed), short, len(short)):
+            self.skipTest("No 8.3 path available")
+        if Path(short.value) == renamed.resolve():
+            self.skipTest("8.3 names are disabled on this volume")
+
+        alias = Path(short.value) / self.trace.name
+        self.assertTrue(alias.samefile(self.trace))
+        self.event["transcript_path"] = str(alias)
+        cadence.prepare(self.root, self.event)
+        self.boundary("one")
+        self.assertFalse(self.observe())
+        self.switch_project_path()
+        cadence.prepare(self.root, self.event)
+        self.boundary("two")
+        self.assertTrue(self.observe(emit=True))
+        data = cadence._read(cadence._state(self.event))
+        self.assertEqual((data["count"], data["continued_from"]), (2, "one"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows 8.3 path aliases")
+    def test_precompact_promotes_legacy_short_path_state(self):
+        import ctypes
+
+        project = self.trace.parent.with_name("legacy-project-directory")
+        self.trace.parent.rename(project)
+        self.trace = (project / self.trace.name).resolve()
+        self.event["transcript_path"] = str(self.trace)
+        short = ctypes.create_unicode_buffer(32768)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(project), short, len(short)):
+            self.skipTest("No 8.3 path available")
+        alias = self.trace.parent.with_name(Path(short.value).name) / self.trace.name
+        if alias == self.trace:
+            self.skipTest("8.3 names are disabled on this volume")
+        self.assertTrue(alias.samefile(self.trace))
+
+        for number in range(1, 5):
+            cadence.prepare(self.root, self.event)
+            self.boundary(str(number))
+            self.assertEqual(self.observe(emit=number == 2), number % 2 == 0)
+        canonical = cadence._state(self.event)
+        old_event = {**self.event, "transcript_path": str(alias)}
+        legacy = canonical.with_name(cadence.hook_context.identity(old_event) + ".json")
+        data = cadence._read(canonical)
+        cadence._save(legacy, {**data, "transcript": str(alias)})
+        canonical.unlink()
+        canonical.with_suffix(".pending").unlink()
+
+        cadence.prepare(self.root, old_event)
+        migrated = cadence._read(canonical)
+        self.assertFalse(legacy.exists())
+        self.assertEqual((migrated["count"], migrated["due"], migrated["emitted_boundary"]),
+                         (4, 4, "2"))
+        self.assertTrue(self.observe(emit=True))
+        self.assertEqual(cadence._read(canonical)["emitted_boundary"], "4")
+        self.boundary("5")
+        self.assertFalse(self.observe())
+        self.assertEqual(cadence._read(canonical)["count"], 5)
+
+        self.switch_project_path()
+        cadence.prepare(self.root, self.event)
+        self.boundary("6")
+        self.assertTrue(self.observe(emit=True))
+        self.assertEqual(cadence._read(cadence._state(self.event))["count"], 6)
+
     def test_reconcile_existing_split_without_rewriting_receipts(self):
         cadence.prepare(self.root, self.event)
         self.boundary("one")

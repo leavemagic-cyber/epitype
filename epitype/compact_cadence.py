@@ -8,21 +8,45 @@ import time
 from . import hook_context, memspec
 
 
-def _state(event):
-    session = event.get("session_id") or event.get("sessionId")
-    transcript = event.get("transcript_path")
-    if not session or not isinstance(transcript, str) or not os.path.isabs(transcript):
-        return None
+def _strip_extended_prefix(transcript):
     # Windows hosts can spell the same open file with or without the extended prefix.
-    transcript = os.path.normpath(transcript)
     if transcript.startswith("\\\\?\\UNC\\"):
         transcript = "\\\\" + transcript[8:]
     elif transcript.startswith("\\\\?\\"):
         transcript = transcript[4:]
-    identity = hook_context.identity({**event, "transcript_path": transcript})
-    if not identity or hook_context.event_host(event) not in memspec.HOST_SYNC_FILES:
-        return None
-    return Path.home() / ".epitype" / "compact-cadence" / (identity + ".json")
+    return transcript
+
+
+def _state_context(event):
+    session = event.get("session_id") or event.get("sessionId")
+    transcript = event.get("transcript_path")
+    if not session or not isinstance(transcript, str) or not os.path.isabs(transcript):
+        return None, event
+    transcript = _strip_extended_prefix(os.path.normpath(transcript))
+    lexical_event = {**event, "transcript_path": transcript}
+    resolved_event = lexical_event
+    # Match the recovery map, which records the resolved path while the file exists.
+    if os.name == "nt" and "~" in transcript:
+        try:
+            resolved = _strip_extended_prefix(os.fspath(Path(transcript).resolve()))
+            if resolved != transcript:
+                resolved_event = {**event, "transcript_path": resolved}
+        except (OSError, RuntimeError):
+            pass
+    if hook_context.event_host(resolved_event) not in memspec.HOST_SYNC_FILES:
+        return None, event
+    directory = Path.home() / ".epitype" / "compact-cadence"
+    state = directory / (hook_context.identity(resolved_event) + ".json")
+    if (resolved_event is not lexical_event and not state.is_file()
+            and hook_context.event_host(lexical_event) == hook_context.event_host(resolved_event)):
+        legacy = directory / (hook_context.identity(lexical_event) + ".json")
+        if legacy.is_file():
+            return legacy, resolved_event
+    return state, resolved_event
+
+
+def _state(event):
+    return _state_context(event)[0]
 
 
 def _read(path):
@@ -132,11 +156,45 @@ def _continue_claude(vault, event, data, end):
             data.update(count=count, continued_from=source)
 
 
+def _promote_legacy(path, event):
+    canonical = _state(event)
+    if canonical is None or canonical == path:
+        return path
+    with memspec.file_lock(canonical, 0.2) as locked:
+        if not locked:
+            return None
+        with memspec.file_lock(path, 0.2) as locked:
+            if not locked:
+                return None
+            if canonical.is_file():
+                return canonical
+            data = _read(path)
+            prior = data.get("transcript")
+            session = event.get("session_id") or event.get("sessionId")
+            if (data.get("host") != hook_context.event_host(event) or data.get("session") != session
+                    or not isinstance(prior, str) or not os.path.isabs(prior)):
+                return canonical
+            prior_event = {**event, "transcript_path": _strip_extended_prefix(os.path.normpath(prior))}
+            if (path.stem != hook_context.identity(prior_event)
+                    or not Path(prior).samefile(event["transcript_path"])):
+                return canonical
+            data["transcript"] = event["transcript_path"]
+            _save(canonical, data)
+            path.with_suffix(".pending").unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+    return canonical
+
+
 def prepare(vault, event):
     """Keep a watermark. An attempted, cancelled or child compaction never counts."""
-    path = _state(event)
-    if path is None or hook_context.is_subagent(event):
+    path, resolved_event = _state_context(event)
+    if path is None or hook_context.is_subagent(event) or hook_context.is_subagent(resolved_event):
         return
+    if "~" in event["transcript_path"] and resolved_event["transcript_path"] != event["transcript_path"]:
+        path = _promote_legacy(path, resolved_event)
+        if path is None:
+            return
+    event = resolved_event
     path.parent.mkdir(parents=True, exist_ok=True)
     with memspec.file_lock(path, 0.2) as held:
         if held:
@@ -182,11 +240,13 @@ def _receipt(path, data, event, trace):
 
 def due(vault, event, locks, trace):
     """The recovery callback is the first delivery opportunity, not a completion by itself."""
-    path = _state(event)
+    path, resolved_event = _state_context(event)
     if event.get("source") != "compact" or path is None or not path.is_file():
         return None
-    if hook_context.is_subagent(event) or not locks.enter_context(memspec.file_lock(path, 0.2)):
+    if (hook_context.is_subagent(event) or hook_context.is_subagent(resolved_event)
+            or not locks.enter_context(memspec.file_lock(path, 0.2))):
         return None
+    event = resolved_event
     data = _read(path)
     offset = data.get("offset")
     if offset is None or Path(event["transcript_path"]).stat().st_size < offset:
@@ -209,11 +269,13 @@ def late_output(event, hook_name, value, config, locks, trace=None):
     if existing.get("permissionDecision") in ("deny", "ask") or existing.get("hookEventName", hook_name) != hook_name:
         return value, None
     try:
-        path = _state(event)
+        path, resolved_event = _state_context(event)
         if path is None or not path.with_suffix(".pending").is_file():
             return value, None
-        if not config or hook_context.is_subagent(event) or not locks.enter_context(memspec.file_lock(path, 0.2)):
+        if (not config or hook_context.is_subagent(event) or hook_context.is_subagent(resolved_event)
+                or not locks.enter_context(memspec.file_lock(path, 0.2))):
             return value, None
+        event = resolved_event
         data = _read(path)
         receipt = _receipt(path, data, event, trace if trace is not None else {})
         if receipt is None:
