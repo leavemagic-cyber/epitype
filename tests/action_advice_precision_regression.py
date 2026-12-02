@@ -18,6 +18,28 @@ class ActionAdvicePrecision(unittest.TestCase):
     write_card = fixtures.ActionGuardRegression.write_card
     call = fixtures.ActionGuardRegression.call
 
+    def test_npm_publish_notice_uses_literal_shell_invocations(self):
+        self.write_card('registry.md', name='registry', guard_tool='Bash|PowerShell',
+                        guard_when=['shell_npm_publish=true'], on_hit='note',
+                        guard_advice='Use interactive cmd to publish.')
+        for tool, key in [('Bash', 'command'), ('PowerShell', 'command'), ('exec_command', 'cmd')]:
+            for source in ('npm publish', 'npm.cmd publish --access public',
+                           'npm run build && npm publish', 'npm version patch && npm.cmd publish',
+                           'npm publish --dry-run && npm publish',
+                           'cmd.exe /d /c npm.cmd publish --tag next',
+                           r'cd /d C:\release && npm.cmd publish --access public && npm.cmd view lib version'):
+                with self.subTest(tool=tool, command=source):
+                    result = self.call(tool, {key: source})
+                    self.assertIn('Use interactive cmd', str(result))
+                    self.assertNotIn('"permissionDecision": "deny"', json.dumps(result))
+            for source in ('echo npm publish', 'rg "npm publish" NOTES.md', 'npm view lib',
+                           'Get-Content npm-publish.md', '# npm publish', 'cmd /c echo npm publish',
+                           'npm publish --dry-run', 'npm publish --help', 'npm publish --dry-run=true',
+                           'npm run build && npm publish --dry-run', 'npm view lib && echo npm publish',
+                           "Write-Output @'\nnpm publish\n'@", '<#\nnpm publish\n#>'):
+                with self.subTest(tool=tool, command=source):
+                    self.assertIsNone(self.call(tool, {key: source}))
+
     def test_host_or_type_resolved_model_is_not_missing(self):
         self.write_card('model.md', name='model', guard_tool='Task', on_hit='note',
                         guard_requires=['model'],

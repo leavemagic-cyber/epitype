@@ -2,6 +2,7 @@ import sys, time; sys.dont_write_bytecode = True; _STARTED_AT = time.monotonic()
 """Claude UserPromptSubmit adapter for bounded, deduplicated local recall."""
 
 from datetime import date
+from contextlib import ExitStack
 import hashlib
 import heapq
 import json
@@ -407,13 +408,15 @@ def _source_passage(path, vault, terms, expected_name=None, fallback_first=False
 
 @capture_route.observation_window()
 def _handle(event, started_at, delivery_markers=None, meter_pending=None, deliveries=None,
-            notes_pending=None):
+            notes_pending=None, *, cadence_configs=None):
     prompt = event.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     config = load_config(started_at)
     if config is None:
         return None
+    if cadence_configs is not None:
+        cadence_configs.append(config)
     released = _owner_release(event)
     value = _recall(event, started_at, config, delivery_markers, deliveries)
     if expired(started_at):
@@ -2348,15 +2351,34 @@ def main():
         meter_pending = []
         deliveries = []
         notes_pending = []
-        value = _handle(event, _STARTED_AT, delivery_markers, meter_pending, deliveries, notes_pending)
-        if (value is not None or meter_pending) and not expired(_STARTED_AT):
+        cadence_configs = []
+        value = _handle(event, _STARTED_AT, delivery_markers, meter_pending, deliveries, notes_pending,
+                        cadence_configs=cadence_configs)
+        if (value is not None or meter_pending or cadence_configs) and not expired(_STARTED_AT):
             lost = []
             if meter_pending:
                 # 用量提醒先搶、搶到才附；搶到卻沒印出去的在下面放掉，下一次再試。
                 value, won, lost = claim_meter(value, "UserPromptSubmit", meter_pending)
+            with ExitStack() as locks:
+                receipt = None
+                if cadence_configs and not expired(_STARTED_AT):
+                    try:
+                        from epitype import compact_cadence
+                        candidate, claim = compact_cadence.late_output(
+                            event, "UserPromptSubmit", value, cadence_configs[0], locks)
+                        if not expired(_STARTED_AT):
+                            value, receipt = candidate, claim
+                    except Exception:
+                        pass  # A supplemental notice must not suppress the ordinary hook output.
+                if value is not None:
+                    emit(value)
+                    sys.stdout.flush()
+                    if receipt is not None:
+                        try:
+                            compact_cadence.emitted(*receipt)
+                        except Exception:
+                            pass  # Retry the cadence notice if its acknowledgement failed.
             if value is not None:
-                emit(value)
-                sys.stdout.flush()
                 for config, session, notes in notes_pending:
                     try:
                         consume_notes(config, session, notes)

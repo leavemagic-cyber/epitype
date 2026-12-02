@@ -15,8 +15,9 @@ remain the underlying stores; Epitype adds no model-based memory service.
 | Capture and publication | `capture`, `capture_route`, `card_io`, `harvest` | Retain source material, separate drafts from published cards, avoid clobbering other writers. |
 | Instruction validity | `rule_provenance`, `rule_pipeline`, `rule_context`, `decision_lint` | Check source role/quotation, complete payload binding, declared scope, expiry and replacement links. Semantic interpretation still needs review. |
 | Retrieval and delivery | `memsearch`, `recall_hook`, `recall_quiet` | Search local indexes, select current cards, preserve attribution, avoid unnecessary repeated context and measure usage within supported coverage. |
+| Antigravity | `antigravity`, `antigravity_context` | Share approved rules through the plugin's native rules file, index the active project at session start, and return source paths and excerpts on demand. |
 | Shared/native configuration | `core_gen`, `host_sync`, `host_native` | Generate managed instruction blocks and supported host settings, track ownership, preserve unrelated user settings and withdraw obsolete managed entries. |
-| Continuity | `compact_map`, `handoff`, `precompact_hook`, `sessionstart_hook` | Preserve original transcript locations and handoffs around host compaction. |
+| Continuity | `compact_map`, `handoff`, `compact_cadence`, `precompact_hook`, `sessionstart_hook` | Preserve transcript locations and handoffs. Count confirmed Claude Code and Codex compactions per main session and record local reminder emissions. |
 | Checks and maintenance | `pretooluse_gate`, `stop_gate`, `compliance`, `dream`, installer/doctor | Separate advisory findings from explicit guards, retain observable results, maintain indexes and verify installed wiring. |
 
 Source binding is not semantic authorization. Hook delivery is not proof that a

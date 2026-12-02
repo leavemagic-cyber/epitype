@@ -135,18 +135,22 @@ CONFIG_CORE_ONLY_BINDING_FIELD = "bind_only_core_rules"
 # 開了 bind_only_core_rules 時，這份清單上的卡（檔名去掉 .md）照樣綁觸發；其他非核心卡
 # 仍只當記憶。用設定列名而不是卡片欄位：卡片不能自己把自己加進來。卡片照常要過來源審查。
 CONFIG_BIND_ALSO_CARDS_FIELD = "bind_also_cards"
+# Optional stem -> absolute vault directory; only scopes missing-card diagnostics.
+CONFIG_BIND_ALSO_NOTICE_VAULTS_FIELD = "bind_also_notice_vaults"
 # 比對只認完整 stem（大小寫一致、不含 .md）；寫錯不放寬，改由開場（epitype.bind_also）說出
-# 哪一條沒對上、該怎麼寫——裝了卻靜靜不生效是本專案最不能容忍的壞法。開場只提醒、不改綁定：
+# 哪一條在本次載入範圍內沒對上。無近似 stem 時也提醒檢查 vault 註冊與本場範圍，因為只掃
+# 已載入的 vault，不能把「別的 vault 有卡」誤報成全機沒有卡。開場只提醒、不改綁定：
 # 同一個 stem 有好幾張卡時每一張都照綁（多的只是提醒型觸發），那一行列出每一張的完整路徑。
 BIND_ALSO_CHECK_BUDGET_SECONDS = 0.5
 BIND_ALSO_NOTICE_MAX_LINES = 4
 BIND_ALSO_NOT_LIST_NOTICE = ("⚠ Epitype 設定 bind_also_cards 必須是卡片 stem 的清單（現在是 {kind}），"
                              "一張卡都沒有因此綁觸發。")
 BIND_ALSO_BAD_ENTRY_NOTICE = "⚠ Epitype 設定 bind_also_cards 裡的 {entry} 不是卡片 stem，略過。"
-BIND_ALSO_NO_MATCH_NOTICE = ("⚠ Epitype 設定 bind_also_cards：'{name}' 對不到任何卡，它的觸發沒有生效；"
-                             "寫卡檔名去掉 .md 的完整 stem，大小寫一致。")
-BIND_ALSO_NO_MATCH_HINT_NOTICE = ("⚠ Epitype 設定 bind_also_cards：'{name}' 對不到任何卡，它的觸發沒有生效；"
-                                  "請改成完整 stem '{stem}'。")
+BIND_ALSO_WRONG_VAULT_NOTICE = "⚠ Epitype 設定 bind_also_cards：預期的記憶庫 {vault} 缺少 '{name}'，本場在其他庫找到了同名卡。"
+BIND_ALSO_NO_MATCH_NOTICE = ("⚠ Epitype 設定 bind_also_cards：'{name}' 在本次載入的記憶庫中找不到，"
+                             "它的觸發沒有生效；請檢查完整 stem、大小寫，以及卡片所在的記憶庫是否已註冊並在本場載入。")
+BIND_ALSO_NO_MATCH_HINT_NOTICE = ("⚠ Epitype 設定 bind_also_cards：'{name}' 在本次載入的記憶庫中沒有精確命中，"
+                                  "它的觸發沒有生效；請改成完整 stem '{stem}'。")
 BIND_ALSO_AMBIGUOUS_NOTICE = ("⚠ Epitype 設定 bind_also_cards：'{name}' 同時是 {count} 張卡的檔名（{where}），"
                               "每一張都會綁觸發；只該綁一張的話，把其餘的改名。")
 BIND_ALSO_INCOMPLETE_NOTICE = ("⚠ Epitype 設定 bind_also_cards 的名稱檢查這次逾時沒做完，"
@@ -1374,9 +1378,9 @@ MIDTURN_TAIL_BYTES = 256 * 1024
 MIDTURN_TAIL_MARKERS = (b'"queued_command"', b'"user.text"')
 MIDTURN_MESSAGE_MAX_CHARS = 80
 MIDTURN_MESSAGE_PLACEHOLDER = "{message}"
-# block 模式不判斷 AI 的文字算不算回答（2026-11-17 實場：一句無關的「Re-issuing…」就會被當成回答），
-# 每則訊息一律擋第一個呼叫一次；已經回答過的 AI 照這句重送即可。
+# 已看到回覆文字時無法判斷是否答到問題，只送條件式提醒。讀不到回覆文字才可能擋一次。
 MIDTURN_BLOCK_RETRY = "如果剛才已經用白話回答 owner，直接重送這個動作。"
+MIDTURN_REPLY_UNCONFIRMED = "以下只在尚未回答這則訊息時適用。"
 # 結構化結果（toolUseResult）有 backgroundTaskId＋timedOutAfterMs 就是逾時轉背景；自己要求
 # 背景執行的只有 backgroundTaskId，不算。主線 transcript 每筆都帶 toolUseResult，帶了就只信它。
 # 子代理的 transcript 多半沒有 toolUseResult，只能認宿主寫給模型看的那段文字——而且整段結果
@@ -4088,6 +4092,7 @@ _EN = {
     "ACTION_GUARD_REASON": "🛑 Scar card ({card}): this {tool} call contains all of {fragments} — {advice}",
     "ACTION_GUARD_ADVISORY_LINE": "Epitype [{card}]: {excerpt}",
     "MIDTURN_BLOCK_RETRY": "If you already answered the owner in plain words, just resend this action.",
+    "MIDTURN_REPLY_UNCONFIRMED": "This reminder applies if you have yet to answer this message.",
     "ACTION_GUARD_UNVERIFIED_BLOCK_NOTE": ("This card says on_hit: block, but its source is unverified "
                                            "(no verified owner approval), so it only reminds and does not block."),
     "ACTION_GUARD_NOTE": "Note: {advice}",

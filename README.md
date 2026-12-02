@@ -10,7 +10,7 @@ You wrote the rule in `CLAUDE.md`. The agent still did something else.
 
 You settled a decision three days ago. Today the agent answers from the version you replaced. One compaction later, a rule you put in the instruction file might as well not be there.
 
-Epitype is the small layer I built for that. It runs on the hooks Claude Code and Codex already have, leaves your existing memory files where they are, and adds the part those files cannot do on their own: getting the right note in front of the agent at the moment it matters, and keeping the wrong one out.
+Epitype is the small layer I built for that. Claude Code and Codex use their existing hooks to bring a rule back when it applies. [Antigravity](#antigravity) uses the same cards through native rules and on-demand lookup. Your existing memory files stay where they are.
 
 It uses the Python standard library at runtime, with no required service or model calls of its own. Injected context still uses the host's context budget.
 
@@ -48,7 +48,7 @@ None of this is a new place to keep things. All three run on notes already sitti
 
 ## Install
 
-You need Python 3.11 or newer and a Claude Code or Codex install with hook support.
+You need Python 3.11 or newer. For Claude Code and Codex, use the hook installer below. Antigravity has its own install command.
 
 ```powershell
 pip install epitype
@@ -70,6 +70,16 @@ epitype doctor
 ```
 
 The installer looks for native vaults you already have. If there are none it creates an empty one. Reinstalling keeps a vault list you curated; run `epitype vaults --resync --dry-run` and then without `--dry-run` when you do want the latest detection result.
+
+### Antigravity
+
+```shell
+python -m pip install epitype==2.0.0
+epitype antigravity install
+epitype antigravity status
+```
+
+Antigravity loads approved shared rules from the plugin's native `rules/AGENTS.md`. At `SessionStart`, Epitype checks that file and provides a short source index for the active project. Use the `epitype-memory` skill to look up a decision and open its source card. If you use only Antigravity, run `epitype antigravity refresh` after updating approved cards. To remove the integration, run `epitype antigravity uninstall`.
 
 
 ## Who it is for
@@ -306,7 +316,7 @@ They compose: nothing here stops you running a memory summariser alongside it.
 - Hooks reach only the events and tools the host exposes. A direct file read stays outside the current-decision filter.
 - Time and output ceilings force selection. Epitype never pushes a whole vault into a prompt.
 - Workflow checks are advisory; explicit action guards and retained safety checks can refuse matching tool calls. Stop observations provide later reminders and never veto delivered replies. Equivalent command rewrites can evade literal matching; irreversible actions remain the host's responsibility. A malformed card fails open instead of taking the host with it.
-- Claude Code and Codex are the tested boundary. A host upgrade still needs its own integration test.
+- Claude Code and Codex use native completion events for the every-two-compactions reminder. Antigravity support covers native rules, the session-start index and explicit lookup. See the [2.0 host and event table](docs/releases/v2.0.0.md#event-triggered-reminders).
 - The bundled tests are synthetic. They exercise behaviour and failure handling, not months in the field.
 
 ## Documentation

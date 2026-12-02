@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 2.0.0 (2026-12-02)
+
+- Add Antigravity as a third host. Its plugin loads approved shared rules from native `rules/AGENTS.md`, provides a project index at `SessionStart` and offers on-demand lookup through `epitype-memory`. Antigravity-only installs can reload approved cards with `epitype antigravity refresh`.
+- Claude Code and Codex count confirmed main-session compactions. Every second completion makes a short reminder due. Emission receipts refer to the native event. Claude skips the extra copy when the current rules are already attached.
+- Scope a named card's missing-card notice with `bind_also_notice_vaults`. A tool-advice card can opt into literal npm publish reminders with `shell_npm_publish=true`. See the [host and event table](docs/releases/v2.0.0.md#event-triggered-reminders).
+
 ## 1.12.0 (2026-11-26)
 
 - Add `bind_only_core_rules` so only core-rule cards bind Stop and PreToolUse triggers, with `bind_also_cards` for named exceptions. Misnamed or ambiguous entries are reported once at startup and never widen matching.

@@ -39,7 +39,7 @@ def claude_rows(*, answered=False, origin='human', prompt=QUESTION, source='src-
     return rows
 
 
-def codex_rows(*, provenance='user', after_tool=True, answered=False, text=QUESTION):
+def codex_rows(*, provenance='user', after_tool=True, answered=False, text=QUESTION, sampled=7):
     rows = [{'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': 'turn-1'}},
             {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'id': 'msg-open',
              'content': [{'type': 'input_text', 'text': '把測試跑完'}],
@@ -51,13 +51,20 @@ def codex_rows(*, provenance='user', after_tool=True, answered=False, text=QUEST
                  {'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'c1',
                   'output': 'ok'}}]
     kind = 'user.text' if provenance == 'user' else 'environments.environment_context'
-    rows.append({'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'id': 'msg-steer',
-                 'content': [{'type': 'input_text', 'text': text}],
-                 'internal_chat_message_metadata_passthrough': {'content_item_kinds': [kind],
-                 'content_item_metadata': [{'provenance': {'type': provenance}}]}}})
+    rows.append({
+        'type': 'response_item',
+        'payload': {'type': 'message', 'role': 'user', 'id': 'msg-steer',
+                    'content': [{'type': 'input_text', 'text': text}],
+                    'internal_chat_message_metadata_passthrough': {
+                        'content_item_kinds': [kind],
+                        'content_item_metadata': [{'provenance': {'type': provenance}}]}},
+        'metadata': {'history_sequence': 7},
+    })
     if answered:
         rows.append({'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant',
-                     'content': [{'type': 'output_text', 'text': '現在在跑測試。'}]}})
+                     'phase': 'commentary',
+                     'content': [{'type': 'output_text', 'text': '現在在跑測試。'}]},
+                     'metadata': {'sampled_through_sequence': sampled}})
     return rows
 
 
@@ -181,7 +188,7 @@ class MidturnAdviceRegression(unittest.TestCase):
 
         with patch.object(pretool.Path, 'open', lambda own, *a, **k: Spy(original(own, *a, **k))):
             found = pretool._midturn_pending({'transcript_path': str(path)})
-        self.assertEqual(found, ('claude:src-1', QUESTION))
+        self.assertEqual(found, ('claude:src-1', QUESTION, False))
         self.assertTrue(reads)
         self.assertLessEqual(max(reads), memspec.MIDTURN_TAIL_BYTES)
         # ... and one followed by more than the tail window of tool traffic is not looked for.
@@ -308,6 +315,12 @@ class MidturnBlockOnceRegression(unittest.TestCase):
         self.assertNotEqual(output.get('permissionDecision'), 'deny', output)
         self.assertNotIn('中途問', json.dumps(output, ensure_ascii=False))
 
+    def assertConditionalReminder(self, output):
+        self.assertNotIn('permissionDecision', output)
+        context = output.get('additionalContext', '')
+        self.assertIn(memspec.MIDTURN_REPLY_UNCONFIRMED, context)
+        self.assertIn(TEMPLATE.format(message=QUESTION), context)
+
     def test_first_call_is_denied_once_then_never_again(self):
         self.block_card()
         path = self.transcript(claude_rows())
@@ -326,15 +339,21 @@ class MidturnBlockOnceRegression(unittest.TestCase):
         self.assertDenied(self.output(path))
         self.assertPassesSilently(self.output(path))
 
-    def test_text_after_the_message_still_blocks_once_but_note_mode_stays_quiet(self):
-        # Live 2026-11-17: an unrelated "Re-issuing…" line would count as an answer, so block
-        # mode does not judge text; note mode keeps the text check.
+    def test_visible_text_allows_the_tool_with_one_conditional_reminder(self):
+        # Unrelated text can resemble a reply. Remind without guessing its meaning.
         self.block_card()
         path = self.transcript(claude_rows(answered=True))
-        self.assertDenied(self.output(path))
+        self.assertConditionalReminder(self.output(path))
         self.assertPassesSilently(self.output(path))
         self.block_card(value='note')
         self.assertNotIn('中途問', json.dumps(self.output(path, session='note-answered'), ensure_ascii=False))
+
+    def test_reply_after_deny_does_not_send_a_second_notice(self):
+        self.block_card()
+        path = self.transcript(claude_rows())
+        self.assertDenied(self.output(path))
+        self.transcript(claude_rows(answered=True))
+        self.assertPassesSilently(self.output(path))
 
     def test_a_new_prompt_ends_the_message_turn(self):
         # Never a deny in a later turn for a message the AI never met with a tool call.
@@ -446,14 +465,19 @@ class MidturnBlockOnceRegression(unittest.TestCase):
         rollout.parent.mkdir(parents=True)
         reply = ('<send_user_message_question_reply>\n[{"questionItemId":"x","answer":"A"}]\n'
                  '</send_user_message_question_reply>')
-        for number, (shape, expected) in enumerate((({}, True), ({'answered': True}, True),
-                                                    ({'text': reply}, False))):
+        for number, (shape, expected) in enumerate((
+            ({}, 'deny'), ({'answered': True}, 'reminder'),
+            ({'answered': True, 'sampled': 6}, 'deny'),
+            ({'text': reply}, 'silent'),
+        )):
             with self.subTest(shape=shape):
                 self.transcript(codex_rows(**shape), name=str(rollout.relative_to(self.root)))
                 arguments = dict(session=f'codex-b{number}', tool='exec_command',
                                  tool_input={'cmd': 'pytest -q'}, turn_id='turn-1')
-                if expected:
+                if expected == 'deny':
                     self.assertDenied(self.output(rollout, **arguments))
+                elif expected == 'reminder':
+                    self.assertConditionalReminder(self.output(rollout, **arguments))
                 self.assertPassesSilently(self.output(rollout, **arguments))
 
 
